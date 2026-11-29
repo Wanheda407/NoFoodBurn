@@ -1,9 +1,12 @@
-### 1.2.0 - 10/28/2026
+### 1.2.0 - 11/29/2026
 - Added sound notifications when food is finished cooking
 - Added new config options for sound notifications
 	- Number of times to play the sound
 	- Time between sound notifications
 	- Sound file to play when food is finished cooking
+- Added basic error logging for sound notifications
+	- Prefab not found
+	- Prefab has no sound file associated
 
 ### 1.1.1 - 10/28/2026
 - Upgrade BepInEx requirement to 5.4.2360

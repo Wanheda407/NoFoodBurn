@@ -64,6 +64,11 @@
       <HintPath>refs\UnityEngine.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="UnityEngine.AudioModule, Version=0.0.0.0, Culture=neutral, processorArchitecture=MSIL">
+      <SpecificVersion>False</SpecificVersion>
+      <HintPath>refs\UnityEngine.AudioModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="UnityEngine.CoreModule, Version=0.0.0.0, Culture=neutral, processorArchitecture=MSIL">
       <SpecificVersion>False</SpecificVersion>
       <HintPath>refs\UnityEngine.CoreModule.dll</HintPath>
@@ -93,6 +98,7 @@
     <Content Include="refs\assembly_utils.dll" />
     <Content Include="refs\assembly_valheim.dll" />
     <Content Include="refs\BepInEx.dll" />
+    <Content Include="refs\UnityEngine.AudioModule.dll" />
     <Content Include="refs\UnityEngine.CoreModule.dll" />
     <Content Include="refs\UnityEngine.dll" />
   </ItemGroup>

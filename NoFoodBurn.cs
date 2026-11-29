@@ -1,5 +1,7 @@
-﻿using System.Collections;
+using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
@@ -14,22 +16,26 @@ namespace NoFoodBurn
         public const string PluginName = "No Food Burn";
         public const string PluginVersion = "1.2.0";
 
+        public static NoFoodBurnPlugin Instance { get; private set; }
+
         // Station Anti-Burn Toggles
-        public static ConfigEntry<bool> EnableWoodenStation;
-        public static ConfigEntry<bool> EnableIronStation;
-        public static ConfigEntry<bool> EnableStoneOven;
-        public static ConfigEntry<bool> EnableModdedStations;
+        public ConfigEntry<bool> EnableWoodenStation { get; private set; }
+        public ConfigEntry<bool> EnableIronStation { get; private set; }
+        public ConfigEntry<bool> EnableStoneOven { get; private set; }
+        public ConfigEntry<bool> EnableModdedStations { get; private set; }
 
         // Sound Notification Settings
-        public static ConfigEntry<bool> EnableSoundNotification;
-        public static ConfigEntry<int> SoundMaxPlayCount;
-        public static ConfigEntry<float> SoundRepeatInterval;
-        public static ConfigEntry<string> SoundPrefabName;
+        public ConfigEntry<bool> EnableSoundNotification { get; private set; }
+        public ConfigEntry<int> SoundMaxPlayCount { get; private set; }
+        public ConfigEntry<float> SoundRepeatInterval { get; private set; }
+        public ConfigEntry<string> SoundPrefabName { get; private set; }
 
         private readonly Harmony harmony = new Harmony(PluginGUID);
 
         private void Awake()
         {
+            Instance = this;
+
             // --- Anti-Burn Config Section ---
             EnableWoodenStation = Config.Bind("Stations", "WoodenCookingStation", true, "Enable anti-burn for the standard wooden cooking station.");
             EnableIronStation = Config.Bind("Stations", "IronCookingStation", true, "Enable anti-burn for the upgraded iron hanging cooking station.");
@@ -40,10 +46,18 @@ namespace NoFoodBurn
             EnableSoundNotification = Config.Bind("AudioNotification", "EnableNotification", true, "Play a sound when food finishes cooking.");
             SoundMaxPlayCount = Config.Bind("AudioNotification", "MaxPlayCount", 3, "How many times the sound will play per finished item.");
             SoundRepeatInterval = Config.Bind("AudioNotification", "RepeatInterval", 5.0f, "Delay in seconds between repeated sound notifications.");
-            SoundPrefabName = Config.Bind("AudioNotification", "SoundPrefab", "sfx_ping", "Name of the built-in Valheim sound effect to play (e.g., sfx_ping, sfx_coins, sfx_build_hammer).");
+            SoundPrefabName = Config.Bind("AudioNotification", "SoundPrefab", "sfx_firework_explode", "Name of the built-in Valheim sound effect to play (e.g., sfx_firework_explode, sfx_gui_craftitem, sfx_coins_placed).");
 
             harmony.PatchAll();
             Logger.LogInfo($"{PluginName} v{PluginVersion} loaded successfully!");
+        }
+
+        internal static void LogWarning(string message)
+        {
+            if (Instance != null)
+            {
+                Instance.Logger.LogWarning(message);
+            }
         }
     }
 
@@ -56,23 +70,23 @@ namespace NoFoodBurn
             if (__instance == null) return;
 
             string prefabName = __instance.gameObject.name.ToLower();
-            bool enableAntiBurn = true;
+            bool enableAntiBurn;
 
             if (prefabName.Contains("cookingstation_iron") || prefabName.Contains("hanging"))
             {
-                enableAntiBurn = NoFoodBurnPlugin.EnableIronStation.Value;
+                enableAntiBurn = NoFoodBurnPlugin.Instance.EnableIronStation.Value;
             }
             else if (prefabName.Contains("cookingstation"))
             {
-                enableAntiBurn = NoFoodBurnPlugin.EnableWoodenStation.Value;
+                enableAntiBurn = NoFoodBurnPlugin.Instance.EnableWoodenStation.Value;
             }
             else if (prefabName.Contains("oven"))
             {
-                enableAntiBurn = NoFoodBurnPlugin.EnableStoneOven.Value;
+                enableAntiBurn = NoFoodBurnPlugin.Instance.EnableStoneOven.Value;
             }
             else
             {
-                enableAntiBurn = NoFoodBurnPlugin.EnableModdedStations.Value;
+                enableAntiBurn = NoFoodBurnPlugin.Instance.EnableModdedStations.Value;
             }
 
             if (enableAntiBurn)
@@ -80,22 +94,34 @@ namespace NoFoodBurn
                 __instance.m_canOvercookItems = false;
             }
 
-            // Attach notification listener if enabled
-            if (NoFoodBurnPlugin.EnableSoundNotification.Value)
+            // Always attach the listener; it checks the config itself, so the notification can also be toggled on while the game is running.
+            if (__instance.gameObject.GetComponent<CookingNotifier>() == null)
             {
-                if (__instance.gameObject.GetComponent<CookingNotifier>() == null)
-                {
-                    __instance.gameObject.AddComponent<CookingNotifier>();
-                }
+                __instance.gameObject.AddComponent<CookingNotifier>();
             }
         }
     }
 
     public class CookingNotifier : MonoBehaviour
     {
+        // CookingStation.GetSlot(int slot, out string itemName, out float cookedTime, out Status status, out bool cheated).
+        // The Status enum is not accessible from outside assembly_valheim, so the state is read through the station's own accessor and compared by name.
+        private const string DoneStatusName = "Done";
+        private const int FallbackSlotCount = 8;
+        private const float CheckIntervalSeconds = 0.25f;
+
+        private readonly Dictionary<int, Coroutine> _activeRoutines = new Dictionary<int, Coroutine>();
+        private readonly Dictionary<int, string> _notifiedItem = new Dictionary<int, string>();
+
         private CookingStation _station;
-        private Dictionary<int, Coroutine> _activeRoutines = new Dictionary<int, Coroutine>();
-        private Dictionary<int, string> _slotLastItem = new Dictionary<int, string>();
+        private float _nextCheckTime;
+
+        private AudioSource _audioSource;
+
+        private static MethodInfo _getSlotMethod;
+        private static bool _lookupFailureLogged;
+        private static AudioClip _cachedClip;
+        private static bool _clipLookupDone;
 
         private void Awake()
         {
@@ -104,58 +130,81 @@ namespace NoFoodBurn
 
         private void Update()
         {
-            if (_station == null || !NoFoodBurnPlugin.EnableSoundNotification.Value) return;
+            if (_station == null) return;
 
-            var slotsList = Traverse.Create(_station).Field("m_slots")?.GetValue<System.Collections.IList>();
-            if (slotsList == null) return;
-
-            for (int i = 0; i < slotsList.Count; i++)
+            NoFoodBurnPlugin plugin = NoFoodBurnPlugin.Instance;
+            if (plugin == null || !plugin.EnableSoundNotification.Value)
             {
-                object slot = slotsList[i];
-                if (slot == null) continue;
+                StopAllNotifiers();
+                return;
+            }
 
-                string itemName = Traverse.Create(slot).Field("m_name")?.GetValue<string>();
-                float cookedTime = Traverse.Create(slot).Field("m_cookedTime")?.GetValue<float>() ?? 0f;
+            if (Time.time < _nextCheckTime) return;
+            _nextCheckTime = Time.time + CheckIntervalSeconds;
 
-                // Check recipe cook time threshold
-                bool isDone = IsItemDone(_station, itemName, cookedTime);
+            CheckSlots();
+        }
 
-                // Slot emptied or reset -> stop sound routine
-                if (string.IsNullOrEmpty(itemName))
+        private void CheckSlots()
+        {
+            if (_getSlotMethod == null)
+            {
+                _getSlotMethod = AccessTools.Method(typeof(CookingStation), "GetSlot");
+                if (_getSlotMethod == null)
                 {
-                    StopNotifierForSlot(i);
-                    _slotLastItem[i] = "";
-                    continue;
+                    LogLookupFailureOnce("Could not find CookingStation.GetSlot, so cooking notifications are disabled.");
+                    return;
+                }
+            }
+
+            // m_slots holds the visual slot transforms, so it doubles as the slot count.
+            int slotCount = _station.m_slots != null && _station.m_slots.Length > 0
+                ? _station.m_slots.Length
+                : FallbackSlotCount;
+
+            object[] args = new object[5];
+
+            for (int slot = 0; slot < slotCount; slot++)
+            {
+                args[0] = slot;
+                args[1] = null;
+                args[2] = 0f;
+                args[3] = null;
+                args[4] = null;
+
+                try
+                {
+                    _getSlotMethod.Invoke(_station, args);
+                }
+                catch (Exception ex)
+                {
+                    LogLookupFailureOnce($"Reading the cooking station slot state failed: {ex.Message}");
+                    return;
                 }
 
-                // Newly finished item detected
-                if (isDone && (!_slotLastItem.ContainsKey(i) || _slotLastItem[i] != itemName))
-                {
-                    _slotLastItem[i] = itemName;
-                    StartNotifierForSlot(i);
-                }
+                string itemName = args[1] as string;
+                object status = args[3];
+
+                bool isDone = !string.IsNullOrEmpty(itemName) && status != null && status.ToString() == DoneStatusName;
+                RecordSlotState(slot, itemName, isDone);
             }
         }
 
-        private bool IsItemDone(CookingStation station, string itemName, float cookedTime)
+        private void RecordSlotState(int slotIndex, string itemName, bool isDone)
         {
-            if (string.IsNullOrEmpty(itemName)) return false;
-
-            var conversionList = Traverse.Create(station).Field("m_conversion")?.GetValue<System.Collections.IList>();
-            if (conversionList == null) return false;
-
-            foreach (var conversion in conversionList)
+            if (isDone)
             {
-                var fromItem = Traverse.Create(conversion).Field("m_from")?.GetValue<ItemDrop>();
-                string fromSharedName = fromItem?.m_itemData?.m_shared?.m_name;
-
-                if (fromSharedName == itemName)
+                // Slots report "done" on every check while the food sits there, so only notify when the slot first becomes done or holds a different finished item.
+                if (!_notifiedItem.TryGetValue(slotIndex, out var notifiedItem) || notifiedItem != itemName)
                 {
-                    float cookTime = Traverse.Create(conversion).Field("m_cookTime")?.GetValue<float>() ?? 0f;
-                    return cookedTime >= cookTime;
+                    _notifiedItem[slotIndex] = itemName;
+                    StartNotifierForSlot(slotIndex);
                 }
             }
-            return false;
+            else if (_notifiedItem.Remove(slotIndex))
+            {
+                StopNotifierForSlot(slotIndex);
+            }
         }
 
         private void StartNotifierForSlot(int slotIndex)
@@ -166,32 +215,127 @@ namespace NoFoodBurn
 
         private void StopNotifierForSlot(int slotIndex)
         {
-            if (_activeRoutines.ContainsKey(slotIndex) && _activeRoutines[slotIndex] != null)
+            if (_activeRoutines.TryGetValue(slotIndex, out var routine) && routine != null)
             {
-                StopCoroutine(_activeRoutines[slotIndex]);
-                _activeRoutines.Remove(slotIndex);
+                StopCoroutine(routine);
             }
+            _activeRoutines.Remove(slotIndex);
+        }
+
+        private void StopAllNotifiers()
+        {
+            if (_activeRoutines.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var routine in _activeRoutines.Values)
+            {
+                if (routine != null)
+                {
+                    StopCoroutine(routine);
+                }
+            }
+
+            _activeRoutines.Clear();
+            _notifiedItem.Clear();
         }
 
         private IEnumerator PlayNotificationRoutine(int slotIndex)
         {
-            int maxPlays = Mathf.Max(1, NoFoodBurnPlugin.SoundMaxPlayCount.Value);
-            float interval = Mathf.Max(0.2f, NoFoodBurnPlugin.SoundRepeatInterval.Value);
-            string soundName = NoFoodBurnPlugin.SoundPrefabName.Value;
+            int maxPlays = Mathf.Max(1, NoFoodBurnPlugin.Instance.SoundMaxPlayCount.Value);
+            float interval = Mathf.Max(0.2f, NoFoodBurnPlugin.Instance.SoundRepeatInterval.Value);
+            AudioClip clip = GetNotificationClip();
+
+            if (clip == null)
+            {
+                _activeRoutines.Remove(slotIndex);
+                yield break;
+            }
 
             for (int play = 0; play < maxPlays; play++)
             {
-                // Instantiate Valheim built-in sound effect at station location
-                GameObject sfxPrefab = ZNetScene.instance?.GetPrefab(soundName);
-                if (sfxPrefab != null)
-                {
-                    Instantiate(sfxPrefab, transform.position, Quaternion.identity);
-                }
+                PlayClip(clip);
 
-                yield return new WaitForSeconds(interval);
+                // Realtime so the delay between plays still runs while the game is paused.
+                yield return new WaitForSecondsRealtime(interval);
             }
 
             _activeRoutines.Remove(slotIndex);
+        }
+
+        private void PlayClip(AudioClip clip)
+        {
+            if (_audioSource == null)
+            {
+                _audioSource = gameObject.AddComponent<AudioSource>();
+                _audioSource.playOnAwake = false;
+                _audioSource.loop = false;
+                _audioSource.spatialBlend = 0f;
+            }
+
+            _audioSource.PlayOneShot(clip, 1f);
+        }
+
+        /// <summary>
+        /// Resolves the AudioClip of the configured sound prefab.
+        /// The vanilla sound prefabs are networked objects whose ZSFX/AudioSource sit on child objects, so instantiating one plays nothing.
+        /// The clip is taken from the prefab and played on a local AudioSource instead.
+        /// </summary>
+        private static AudioClip GetNotificationClip()
+        {
+            if (_clipLookupDone) return _cachedClip;
+
+            NoFoodBurnPlugin plugin = NoFoodBurnPlugin.Instance;
+            if (plugin == null || ZNetScene.instance == null) return null;
+
+            _clipLookupDone = true;
+
+            string prefabName = plugin.SoundPrefabName.Value;
+            GameObject prefab = ZNetScene.instance.GetPrefab(prefabName);
+
+            if (prefab == null)
+            {
+                NoFoodBurnPlugin.LogWarning($"Sound prefab '{prefabName}' does not exist, so the cooking notification stays silent. Set a valid name in AudioNotification.SoundPrefab (e.g. sfx_gui_craftitem).");
+                return null;
+            }
+
+            ZSFX zsfx = prefab.GetComponentInChildren<ZSFX>(true);
+            if (zsfx != null && zsfx.m_audioClips != null)
+            {
+                foreach (AudioClip clip in zsfx.m_audioClips)
+                {
+                    if (clip != null)
+                    {
+                        _cachedClip = clip;
+                        break;
+                    }
+                }
+            }
+
+            if (_cachedClip == null)
+            {
+                AudioSource prefabSource = prefab.GetComponentInChildren<AudioSource>(true);
+                if (prefabSource != null)
+                {
+                    _cachedClip = prefabSource.clip;
+                }
+            }
+
+            if (_cachedClip == null)
+            {
+                NoFoodBurnPlugin.LogWarning($"Sound prefab '{prefabName}' has no audio clip assigned, so the cooking notification stays silent.");
+            }
+
+            return _cachedClip;
+        }
+
+        private static void LogLookupFailureOnce(string message)
+        {
+            if (_lookupFailureLogged) return;
+
+            _lookupFailureLogged = true;
+            NoFoodBurnPlugin.LogWarning(message);
         }
     }
 }
