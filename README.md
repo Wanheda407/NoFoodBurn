@@ -8,14 +8,16 @@ The mod provides several configuration options to customize its behavior:
 
 | Option | Description | Default Value |
 |--------|-------------|---------------|
-| `EnableWoodenStation` | Toggles anti-burn protection for wooden cooking stations. | `true` |
-| `EnableIronStation` | Toggles anti-burn protection for iron cooking stations. | `true` |
-| `EnableStoneOven` | Toggles anti-burn protection for stone ovens. | `true` |
-| `EnableModdedStations` | Toggles anti-burn protection for modded cooking stations. | `true` |
-| `EnableSoundNotification` | Toggles sound notifications when food is finished cooking. | `true` |
-| `SoundMaxPlayCount` | Sets the number of times the sound notification will play. | `3` |
-| `SoundRepeatInterval` | Sets the delay in seconds between repeated sound notifications. | `5.0` |
-| `SoundPrefabName` | Sets the name of the built-in Valheim sound effect to play. | `sfx_firework_explode` |
+| `Stations.WoodenCookingStation` | Toggles anti-burn protection for wooden cooking stations. | `true` |
+| `Stations.IronCookingStation` | Toggles anti-burn protection for iron cooking stations. | `true` |
+| `Stations.StoneOven` | Toggles anti-burn protection for stone ovens. | `true` |
+| `Stations.ModdedStations` | Toggles anti-burn protection for modded cooking stations. | `true` |
+| `AudioNotification.EnableNotification` | Toggles sound notifications when food is finished cooking. | `true` |
+| `AudioNotification.MaxPlayCount` | Sets the number of times the sound notification will play. | `3` |
+| `AudioNotification.RepeatInterval` | Sets the delay in seconds between repeated sound notifications. | `10.0` |
+| `AudioNotification.SoundPrefab` | Sets the name of the built-in Valheim sound effect to play. | `sfx_firework_explode` |
+
+All options are read while the game is running, so changing or disabling one in the in-game configuration manager (F1 > Configuration manager) takes effect immediately, including for stations that are already cooking. No restart is needed.
 ___
 # Install
 ###### Using a Mod Manager to search for the mod is recommended for automatic updates, but you can also install manually.
@@ -30,7 +32,7 @@ ___
 		- r2modman: Settings > Profile > Import Local Mod
 
 #### If you install the mod from the .dll or .zip you will need to update the mod manually when a new version is released. If you install the mod from a mod manager search, it will handle updates for you.
----
+___
 # Build from source
 1. Clone the repository.
 2. Open the solution in Visual Studio.
