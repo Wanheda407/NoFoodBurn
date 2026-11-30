@@ -68,11 +68,9 @@ namespace NoFoodBurn
         public static void Postfix(CookingStation __instance)
         {
             if (__instance == null || NoFoodBurnPlugin.Instance == null) return;
+            if (__instance.gameObject.GetComponent<CookingStationMonitor>() != null) return;
 
-            if (__instance.gameObject.GetComponent<CookingStationMonitor>() == null)
-            {
-                __instance.gameObject.AddComponent<CookingStationMonitor>();
-            }
+            __instance.gameObject.AddComponent<CookingStationMonitor>();
         }
     }
 
@@ -85,6 +83,8 @@ namespace NoFoodBurn
         // CookingStation.GetSlot(int slot, out string itemName, out float cookedTime, out Status status, out bool cheated).
         // The Status enum is not accessible from outside assembly_valheim, so the state is read through the station's own accessor and compared by name.
         private const string DoneStatusName = "Done";
+        private const string GetSlotMethodName = "GetSlot";
+        // Only used when a station has not populated m_slots yet; every vanilla station has 8 slots.
         private const int FallbackSlotCount = 8;
         private const float CheckIntervalSeconds = 0.25f;
 
@@ -98,8 +98,13 @@ namespace NoFoodBurn
 
         private AudioSource _audioSource;
 
+        // CookingStation.GetSlot takes five arguments: the slot in, then the item name, cook time, status and cheated flag out.
+        // The array is reused so the polling loop does not allocate a new one on every check.
+        private readonly object[] _slotArgs = new object[5];
+
         private static MethodInfo _getSlotMethod;
-        private static bool _lookupFailureLogged;
+        private static bool _getSlotResolved;
+        private static bool _slotReadFailureLogged;
         private static string _resolvedPrefabName;
         private static AudioClip _cachedClip;
 
@@ -119,19 +124,19 @@ namespace NoFoodBurn
             NoFoodBurnPlugin plugin = NoFoodBurnPlugin.Instance;
             if (plugin == null || _station == null) return null;
 
-            string prefabName = _station.gameObject.name.ToLower();
+            string prefabName = _station.gameObject.name;
 
-            if (prefabName.Contains("cookingstation_iron") || prefabName.Contains("hanging"))
+            if (NameContains(prefabName, "cookingstation_iron") || NameContains(prefabName, "hanging"))
             {
                 return plugin.EnableIronStation;
             }
 
-            if (prefabName.Contains("cookingstation"))
+            if (NameContains(prefabName, "cookingstation"))
             {
                 return plugin.EnableWoodenStation;
             }
 
-            if (prefabName.Contains("oven"))
+            if (NameContains(prefabName, "oven"))
             {
                 return plugin.EnableStoneOven;
             }
@@ -139,11 +144,19 @@ namespace NoFoodBurn
             return plugin.EnableModdedStations;
         }
 
+        /// <summary>
+        /// Ordinal, case-insensitive match that avoids the per-station lowercase copy and does not depend on the player's culture.
+        /// </summary>
+        private static bool NameContains(string name, string value)
+        {
+            return name.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private void Update()
         {
-            ApplyAntiBurnSetting();
-
             if (_station == null) return;
+
+            ApplyAntiBurnSetting();
 
             NoFoodBurnPlugin plugin = NoFoodBurnPlugin.Instance;
             if (plugin == null || !plugin.EnableSoundNotification.Value)
@@ -171,47 +184,60 @@ namespace NoFoodBurn
 
         private void CheckSlots()
         {
-            if (_getSlotMethod == null)
-            {
-                _getSlotMethod = AccessTools.Method(typeof(CookingStation), "GetSlot");
-                if (_getSlotMethod == null)
-                {
-                    LogLookupFailureOnce("Could not find CookingStation.GetSlot, so cooking notifications are disabled.");
-                    return;
-                }
-            }
+            MethodInfo getSlot = GetSlotReader();
+            if (getSlot == null) return;
 
             // m_slots holds the visual slot transforms, so it doubles as the slot count.
             int slotCount = _station.m_slots != null && _station.m_slots.Length > 0
                 ? _station.m_slots.Length
                 : FallbackSlotCount;
 
-            object[] args = new object[5];
-
             for (int slot = 0; slot < slotCount; slot++)
             {
-                args[0] = slot;
-                args[1] = null;
-                args[2] = 0f;
-                args[3] = null;
-                args[4] = null;
+                _slotArgs[0] = slot;
+                _slotArgs[1] = null;
+                _slotArgs[2] = 0f;
+                _slotArgs[3] = null;
+                _slotArgs[4] = null;
 
                 try
                 {
-                    _getSlotMethod.Invoke(_station, args);
+                    getSlot.Invoke(_station, _slotArgs);
                 }
                 catch (Exception ex)
                 {
-                    LogLookupFailureOnce($"Reading the cooking station slot state failed: {ex.Message}");
+                    if (!_slotReadFailureLogged)
+                    {
+                        _slotReadFailureLogged = true;
+                        NoFoodBurnPlugin.LogWarning($"Reading the cooking station slot state failed: {ex.Message}");
+                    }
+
                     return;
                 }
 
-                string itemName = args[1] as string;
-                object status = args[3];
+                string itemName = _slotArgs[1] as string;
+                object status = _slotArgs[3];
 
                 bool isDone = !string.IsNullOrEmpty(itemName) && status != null && status.ToString() == DoneStatusName;
                 RecordSlotState(slot, itemName, isDone);
             }
+        }
+
+        /// <summary>
+        /// Resolves CookingStation.GetSlot once and keeps the outcome, so neither success nor a missing method is looked up again on every check.
+        /// </summary>
+        private static MethodInfo GetSlotReader()
+        {
+            if (_getSlotResolved) return _getSlotMethod;
+
+            _getSlotMethod = AccessTools.Method(typeof(CookingStation), GetSlotMethodName);
+            _getSlotResolved = true;
+            if (_getSlotMethod == null)
+            {
+                NoFoodBurnPlugin.LogWarning("Could not find CookingStation.GetSlot, so cooking notifications are disabled.");
+            }
+
+            return _getSlotMethod;
         }
 
         private void RecordSlotState(int slotIndex, string itemName, bool isDone)
@@ -354,14 +380,6 @@ namespace NoFoodBurn
             }
 
             return _cachedClip;
-        }
-
-        private static void LogLookupFailureOnce(string message)
-        {
-            if (_lookupFailureLogged) return;
-
-            _lookupFailureLogged = true;
-            NoFoodBurnPlugin.LogWarning(message);
         }
     }
 }
