@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    name: Release x64
+    name: Build
     # The image carries Visual Studio 2026, so the project's own v145 toolset and its
     # 10.0.26100.0 SDK are both present. No toolset override.
     runs-on: windows-2025-vs2026
@@ -30,11 +30,3 @@ jobs:
           /p:Platform="Any CPU"
           /p:PreferredToolArchitecture=x64
           /verbosity:minimal
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NoFoodBurn
-          path: |
-            build/Release/*
-          if-no-files-found: error
