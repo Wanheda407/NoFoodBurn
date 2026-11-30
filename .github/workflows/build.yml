@@ -27,7 +27,7 @@ jobs:
         run: >
           msbuild NoFoodBurn.slnx /m
           /p:Configuration=Release
-          /p:Platform=x64
+          /p:Platform="Any CPU"
           /p:PreferredToolArchitecture=x64
           /verbosity:minimal
 
