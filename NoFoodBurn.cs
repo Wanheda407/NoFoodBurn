@@ -14,7 +14,7 @@ namespace NoFoodBurn
     {
         public const string PluginGUID = "com.wanheda.nofoodburn";
         public const string PluginName = "No Food Burn";
-        public const string PluginVersion = "1.2.0";
+        public const string PluginVersion = "1.2.1";
 
         public static NoFoodBurnPlugin Instance { get; private set; }
 
