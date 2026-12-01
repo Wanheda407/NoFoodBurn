@@ -87,6 +87,8 @@ namespace NoFoodBurn
         // Only used when a station has not populated m_slots yet; every vanilla station has 8 slots.
         private const int FallbackSlotCount = 8;
         private const float CheckIntervalSeconds = 0.25f;
+        // Long enough to outlast the load-time prefab cache, short enough that a corrected setting takes effect quickly.
+        private const float MissingClipRetrySeconds = 2f;
 
         private readonly Dictionary<int, Coroutine> _activeRoutines = new Dictionary<int, Coroutine>();
         private readonly Dictionary<int, string> _notifiedItem = new Dictionary<int, string>();
@@ -107,6 +109,7 @@ namespace NoFoodBurn
         private static bool _slotReadFailureLogged;
         private static string _resolvedPrefabName;
         private static AudioClip _cachedClip;
+        private static string _unresolvedPrefabLogged;
 
         private void Awake()
         {
@@ -212,7 +215,7 @@ namespace NoFoodBurn
                         NoFoodBurnPlugin.LogWarning($"Reading the cooking station slot state failed: {ex.Message}");
                     }
 
-                    return;
+                    continue;
                 }
 
                 string itemName = _slotArgs[1] as string;
@@ -302,7 +305,12 @@ namespace NoFoodBurn
                 if (play >= maxPlays) break;
 
                 AudioClip clip = GetNotificationClip(plugin.SoundPrefabName.Value);
-                if (clip == null) break;
+                if (clip == null)
+                {
+                    // The prefab cache may not be ready yet and the configured name may still be corrected, so keep this notification alive instead of dropping it.
+                    yield return new WaitForSecondsRealtime(MissingClipRetrySeconds);
+                    continue;
+                }
 
                 PlayClip(clip);
                 play++;
@@ -330,28 +338,44 @@ namespace NoFoodBurn
         }
 
         /// <summary>
-        /// Resolves the AudioClip of the configured sound prefab, re-resolving whenever the configured name changes.
+        /// Resolves the AudioClip of the configured sound prefab and caches it for that prefab name.
+        /// A prefab that cannot be resolved yet is left uncached, so a later attempt succeeds once the prefab cache is ready or the setting is corrected.
         /// The vanilla sound prefabs are networked objects whose ZSFX/AudioSource sit on child objects, so instantiating one plays nothing.
         /// The clip is taken from the prefab and played on a local AudioSource instead.
         /// </summary>
         private static AudioClip GetNotificationClip(string prefabName)
         {
-            if (_resolvedPrefabName == prefabName) return _cachedClip;
+            if (_cachedClip != null && _resolvedPrefabName == prefabName) return _cachedClip;
 
             // The prefab cache is not ready while the game is still loading; retry next time.
             if (ZNetScene.instance == null) return null;
-
-            _resolvedPrefabName = prefabName;
-            _cachedClip = null;
 
             GameObject prefab = ZNetScene.instance.GetPrefab(prefabName);
 
             if (prefab == null)
             {
-                NoFoodBurnPlugin.LogWarning($"Sound prefab '{prefabName}' does not exist, so the cooking notification stays silent. Set a valid name in AudioNotification.SoundPrefab (e.g. sfx_gui_craftitem).");
+                LogUnresolvedPrefabOnce(prefabName, $"Sound prefab '{prefabName}' does not exist, so the cooking notification is skipped until the name is corrected. Set a valid name in AudioNotification.SoundPrefab (e.g. sfx_gui_craftitem).");
                 return null;
             }
 
+            AudioClip clip = FindPrefabClip(prefab);
+
+            if (clip == null)
+            {
+                LogUnresolvedPrefabOnce(prefabName, $"Sound prefab '{prefabName}' has no audio clip assigned, so the cooking notification is skipped until it has one.");
+                return null;
+            }
+
+            _resolvedPrefabName = prefabName;
+            _cachedClip = clip;
+            // A later failure, after the name changes away and back, should be logged again.
+            _unresolvedPrefabLogged = null;
+
+            return clip;
+        }
+
+        private static AudioClip FindPrefabClip(GameObject prefab)
+        {
             ZSFX zsfx = prefab.GetComponentInChildren<ZSFX>(true);
             if (zsfx != null && zsfx.m_audioClips != null)
             {
@@ -359,27 +383,21 @@ namespace NoFoodBurn
                 {
                     if (clip != null)
                     {
-                        _cachedClip = clip;
-                        break;
+                        return clip;
                     }
                 }
             }
 
-            if (_cachedClip == null)
-            {
-                AudioSource prefabSource = prefab.GetComponentInChildren<AudioSource>(true);
-                if (prefabSource != null)
-                {
-                    _cachedClip = prefabSource.clip;
-                }
-            }
+            AudioSource prefabSource = prefab.GetComponentInChildren<AudioSource>(true);
+            return prefabSource != null ? prefabSource.clip : null;
+        }
 
-            if (_cachedClip == null)
-            {
-                NoFoodBurnPlugin.LogWarning($"Sound prefab '{prefabName}' has no audio clip assigned, so the cooking notification stays silent.");
-            }
+        private static void LogUnresolvedPrefabOnce(string prefabName, string message)
+        {
+            if (_unresolvedPrefabLogged == prefabName) return;
 
-            return _cachedClip;
+            _unresolvedPrefabLogged = prefabName;
+            NoFoodBurnPlugin.LogWarning(message);
         }
     }
 }
