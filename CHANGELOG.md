@@ -1,3 +1,9 @@
+### 1.2.1 - 12/01/2026
+- Fixed the sound notification not retrying when the sound prefab or its audio clip was not available yet, so it now plays once the prefab can be resolved
+- Fixed a failed sound prefab lookup being cached for the rest of the session, so a prefab that becomes available later still plays
+- Fixed a slot read error skipping the remaining slots for that check
+- Reduced memory allocations while checking cooking stations for finished food
+
 ### 1.2.0 - 11/29/2026
 - Added sound notifications when food is finished cooking
 - Added new config options for sound notifications
